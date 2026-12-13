@@ -31,10 +31,53 @@ const definitions = {
   }
 }
 const schema = definitions[page]
-let entries = [],
-  query = '',
-  category = '',
-  offset = 0
+const sorts = {
+  catalog: { newest: 'Newest', name_asc: 'Name A to Z', price_desc: 'Price high to low', price_asc: 'Price low to high' },
+  snippets: { newest: 'Newest', title_asc: 'Title A to Z', title_desc: 'Title Z to A' },
+  clients: { newest: 'Newest', name_asc: 'Name A to Z', value_desc: 'Top signed value', proposals_desc: 'Most proposals' },
+  templates: { newest: 'Newest', name_asc: 'Name A to Z', name_desc: 'Name Z to A' }
+}[page]
+const sizes = page === 'templates' ? ['9','18','36'] : ['10','25','50']
+let entries = [], state, timer, revision = 0
+
+function openLibrary() {
+  const params = new URLSearchParams(location.search)
+  const number = Number(params.get('page'))
+  state = {
+    q: params.get('q') || '',
+    category: page === 'clients' ? '' : params.get('category') || '',
+    sort: Object.hasOwn(sorts, params.get('sort')) ? params.get('sort') : 'newest',
+    page: Number.isSafeInteger(number) && number > 0 ? number : 1,
+    per_page: sizes.includes(params.get('per_page')) ? params.get('per_page') : sizes[0]
+  }
+  reload(true)
+}
+
+function mountLibrary() {
+  view.innerHTML = `<div class="list-toolbar library-toolbar directory-tools">
+    <label class="search-box">${icon('search')}<input id="library-search" type="search" placeholder="Search ${page}" aria-label="Search ${page}" value="${esc(state.q)}"></label>
+    ${dropdown('sort', Object.values(sorts), sorts[state.sort], 'Sort')}
+    ${dropdown('per_page', sizes, state.per_page, 'Per page')}
+    <button class="primary" id="create">${icon('add')} Create ${schema.singular}</button>
+    </div>${page === 'clients' ? '' : '<div class="filters categories" role="group" aria-label="Category"></div>'}
+    <div id="library-items"></div><div class="row between" id="pagination"></div>`
+  $('#create').onclick = () => edit()
+  $('.directory-tools').oninput = ({target}) => {
+    state.page = 1
+    if (target.id === 'library-search') {
+      state.q = target.value
+      clearTimeout(timer)
+      revision++
+      syncLibrary($('#library-items'))
+      timer = setTimeout(reload, 200)
+      return
+    }
+    if (target.name === 'sort') state.sort = Object.keys(sorts).find(k => sorts[k] === target.value)
+    else state.per_page = target.value
+    reload()
+  }
+}
+
 function edit(item) {
   const form = schema.keys
     .map((k) => {
@@ -113,29 +156,26 @@ function edit(item) {
     })
   }
 }
-function render() {
-  const found = entries.filter(
-    (item) =>
-      (!category || item.category === category) &&
-      schema.keys.some((k) =>
-        String(item[k] ?? '')
-          .toLowerCase()
-          .includes(query.toLowerCase())
-      )
-  )
-  offset = Math.min(offset, Math.max(0, Math.floor((found.length - 1) / 9) * 9))
-  announce(found.length + ' ' + page)
-  const slice = found.slice(offset, offset + 9)
+function render(result) {
+  entries = result.items
+  const categories = $('.categories')
+  if (categories) {
+    const options = ['', ...result.categories]
+    if (!options.includes(state.category)) options.push(state.category)
+    const focused = categories.contains(document.activeElement)
+    categories.innerHTML = options.map(s => `<button data-category="${esc(s)}" aria-pressed="${state.category === s}">${esc(s || 'All')}</button>`).join('')
+    if (focused) $('[aria-pressed=true]', categories).focus({preventScroll:true})
+  }
   const controls = (item) =>
     `<div class="actions" data-id="${esc(item.id)}">${page === 'clients' ? action('New proposal', 'add', 'data-task="proposal"') : ''}${page === 'templates' ? action('Preview template', 'visibility', 'data-task="preview"') : action('Edit', 'edit', 'data-task="edit"')}${action('Delete', 'delete', 'data-task="delete"')}</div>`
   $('#library-items').innerHTML =
     page === 'templates'
-      ? slice.length
-        ? `<div class="cards">${slice.map((item) => `<article class="panel stack"><div class="row between">${icon('layers')}${controls(item)}</div><h2>${esc(item.name)}</h2><p>${esc(item.description)}</p><small class="meta-items"><span>${esc(item.category)}</span><span>${item.sections.length} ${item.sections.length === 1 ? 'chapter' : 'chapters'}</span></small><button data-id="${esc(item.id)}" data-task="use">Use template ${icon('arrow_forward')}</button></article>`).join('')}</div>`
+      ? entries.length
+        ? `<div class="cards">${entries.map((item) => `<article class="panel stack"><div class="row between">${icon('layers')}${controls(item)}</div><h2>${esc(item.name)}</h2><p>${esc(item.description)}</p><small class="meta-items"><span>${esc(item.category)}</span><span>${item.sections.length} ${item.sections.length === 1 ? 'chapter' : 'chapters'}</span></small><button data-id="${esc(item.id)}" data-task="use">Use template ${icon('arrow_forward')}</button></article>`).join('')}</div>`
         : '<p>No matching templates.</p>'
       : table(
           [...schema.columns.map(k => k === 'sku' ? 'SKU' : pretty(k)), 'Actions'],
-          slice.map((item) => [
+          entries.map((item) => [
             ...schema.columns.map((k) =>
               esc(
                 ['signed_value', 'unit_price'].includes(k)
@@ -146,39 +186,60 @@ function render() {
             controls(item)
           ])
         )
+  const start = (result.page - 1) * result.per_page
+  const range = `${result.total ? start + 1 : 0} to ${start + entries.length} of ${result.total}`
+  announce('Showing ' + range + ' ' + (page === 'catalog' ? 'services' : page))
+  const direction = document.activeElement.dataset.offset
   $('#pagination').innerHTML =
-    `<small>${found.length ? offset + 1 : 0} to ${Math.min(offset + 9, found.length)} of ${found.length}</small><div>${action('Previous page', 'chevron_left', `data-offset="-9" ${offset === 0 ? 'disabled' : ''}`)}${action('Next page', 'chevron_right', `data-offset="9" ${offset + 9 >= found.length ? 'disabled' : ''}`)}</div>`
+    `<small>${range}</small><div>${action('Previous page', 'chevron_left', `data-offset="-1" ${result.page <= 1 ? 'disabled' : ''}`)}${action('Next page', 'chevron_right', `data-offset="1" ${result.page >= result.total_pages ? 'disabled' : ''}`)}</div>`
+  if (direction) ($(`[data-offset="${direction}"]:enabled`) || $('[data-offset]:enabled'))?.focus()
 }
-async function reload() {
+function syncLibrary(items) {
+  items.setAttribute('aria-busy', 'true')
+  items.inert = true
+  const url = new URL(location.href)
+  for (const [key,value] of Object.entries(state)) url.searchParams.set(key,value)
+  history.replaceState(history.state, '', url)
+}
+async function reload(mount = false) {
+  clearTimeout(timer)
+  const current = ++revision
+  const items = mount ? view : $('#library-items')
+  syncLibrary(items)
   try {
-    entries = (await api(base)).items
-    view.innerHTML = `<div class="list-toolbar library-toolbar"><div class="filters">${['', ...new Set(entries.map((x) => x.category).filter(Boolean))].map((s) => `<button data-category="${esc(s)}" aria-pressed="${category === s}">${esc(s || 'All')}</button>`).join('')}</div><label class="search-box">${icon('search')}<input id="library-search" type="search" placeholder="Search ${page}" aria-label="Search ${page}" value="${esc(query)}"></label><button class="primary" id="create">${icon('add')} Create ${schema.singular}</button></div><div id="library-items"></div><div class="row between" id="pagination"></div>`
-    $('#create').onclick = () => edit()
-    $('#library-search').oninput = (e) => {
-      query = e.target.value
-      offset = 0
-      render()
+    const result = await api(base + '?' + new URLSearchParams(state))
+    if (current !== revision) return
+    if (state.page > Math.max(1,result.total_pages)) {
+      state.page = Math.max(1,result.total_pages)
+      return reload(mount)
     }
-    render()
+    if (mount) mountLibrary()
+    render(result)
   } catch (e) {
-    fail(view, e, reload)
+    if (current === revision) {
+      $('#pagination')?.replaceChildren()
+      fail(items, e, () => reload(mount))
+    }
+  } finally {
+    if (current === revision) {
+      items.inert = false
+      items.removeAttribute('aria-busy')
+    }
   }
 }
 view.onclick = (e) => {
   const b = e.target.closest('button')
   if (!b) return
   if ('offset' in b.dataset) {
-    offset += Number(b.dataset.offset)
-    render()
+    if ($('#library-items').inert) return
+    state.page += Number(b.dataset.offset)
+    reload()
     return
   }
   if ('category' in b.dataset) {
-    category = b.dataset.category
-    offset = 0
-    $$('[data-category]').forEach((x) =>
-      x.setAttribute('aria-pressed', x === b)
-    )
-    render()
+    state.category = b.dataset.category
+    state.page = 1
+    reload()
     return
   }
   const item = entries.find((x) => x.id === b.closest('[data-id]')?.dataset.id)
@@ -224,4 +285,5 @@ view.onclick = (e) => {
     }
   }
 }
-reload()
+window.addEventListener('popstate', openLibrary)
+openLibrary()

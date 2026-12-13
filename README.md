@@ -10,7 +10,9 @@ A fast, zero-per-seat-fee alternative to **PandaDoc**, **Qwilr**, and **BetterPr
 
 ## Highlights
 
-- **Single Rust Binary (`Axum 0.8` + `SQLite WAL`):** Zero external database server required. Launches with realistic starter data in under a second.
+- **Single Rust Binary (`Axum 0.8` + `SQLite WAL`):** Zero external database server required. Tuned with `busy_timeout`, 64 MB page cache, 256 MB memory-mapped I/O, 12 production indexes, and materialized proposal totals for sub-2ms queries at agency scale.
+- **SQL-Level Search, Filter, Sort, Pagination & Bulk Ops:** True parameterized SQL pagination, sorting (`Newest`, `Oldest`, `Highest value`, `Lowest value`, `Title A-Z`), per-page sizing, URL state sync, transactional bulk actions (`POST /api/proposals/bulk`), and formula-safe CSV export (`GET /api/proposals/export`) across all directories.
+- **Production Security & Reliability:** Per-IP rate limiting on public endpoints, 8 MB body cap, strict security headers (`nosniff`, `SAMEORIGIN`, `Referrer-Policy`, `Permissions-Policy`), immutable font/asset `Cache-Control`, live DB `/api/health` + Docker `HEALTHCHECK`, and graceful SQLite WAL checkpoint on shutdown.
 - **Interactive Web Proposals (`/p/{slug}`):** Sticky live-total top bar, chapter sidebar navigation, selectable packages or line-item tables, optional add-on toggles, quantity steppers, multi-currency support (`USD`, `EUR`, `GBP`, `INR`, `AUD`, `CAD`), and automatic deposit calculation.
 - **Tamper-Evident E-Signatures (`SHA-256`):** Draw on pointer/touch canvas or type a calligraphic signature, capture signer name, title, email, IP, User-Agent, and UTC timestamp, and seal the canonical proposal + pricing payload with a server-side Rust SHA-256 verification certificate.
 - **3-Step Post-Sign Client Onboarding:** Move signed buyers directly from signature into deposit confirmation (Stripe, PayPal, Razorpay, or bank transfer), kickoff intake collection, and calendar booking.
@@ -49,7 +51,7 @@ A fast, zero-per-seat-fee alternative to **PandaDoc**, **Qwilr**, and **BetterPr
 ## Quick Start
 
 ### 1. Run Prebuilt Binary (Windows)
-Download `pitchseal-v1.0.0-windows-x86_64.zip` from [Releases](https://github.com/Bibarud/pitchseal/releases/latest), unzip, and run `pitchseal.exe`.
+Download `pitchseal-v1.1.0-windows-x86_64.zip` from [Releases](https://github.com/Bibarud/pitchseal/releases/latest), unzip, and run `pitchseal.exe`.
 
 ### 2. Run with Cargo (Rust 1.86+)
 ```bash
@@ -92,6 +94,7 @@ Exposed MCP tools:
 
 | Variable | Default | Description |
 | :--- | :--- | :--- |
+| `PITCHSEAL_HOST` | `127.0.0.1` | Bind host (`0.0.0.0` in Docker) |
 | `PORT` | `8080` | HTTP listen port |
 | `PITCHSEAL_DB` | `./pitchseal.db` | SQLite WAL database path |
 | `PITCHSEAL_WEB` | `./web` | Static frontend assets directory |

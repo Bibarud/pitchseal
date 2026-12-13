@@ -1461,8 +1461,8 @@ button:active:not(:disabled),.button:active { scale: .98 }
 .panel > .record { background: var(--bg) }
 
 
-.proposal-list:has(.pipeline) { background: var(--bg); padding: 0 }
-.proposal-list:has(.pipeline) .search-box { background: var(--a); flex-basis: 240px }
+.proposal-list:has(#tab-board[aria-selected=true]) { background: var(--bg); padding: 0 }
+.proposal-list:has(#tab-board[aria-selected=true]) .search-box { background: var(--a); flex-basis: 240px }
 .pipeline { padding: 4px; gap: 12px }
 .lane { background: var(--a); padding: 12px; min-height: 370px; border-radius: 16px; transition: background-color .16s; --stage: var(--muted) }
 .lane[data-lane=sent] { --stage: var(--sky) }
@@ -1640,7 +1640,7 @@ button:active:not(:disabled),.button:active { scale: .98 }
   .proposal-list td:first-child { font-size: 14px }
   .proposal-list td:last-child::before { display: none }
   .proposal-list td:last-child { justify-content: flex-start }
-  .proposal-list:has(.pipeline) .search-box { flex-basis: auto }
+  .proposal-list:has(#tab-board[aria-selected=true]) .search-box { flex-basis: auto }
   .pipeline { padding: 0 }
   .lane { min-height: auto }
   .lane header { display: flex; justify-content: space-between; margin: 4px; align-items: center }
@@ -1663,3 +1663,87 @@ button:active:not(:disabled),.button:active { scale: .98 }
   #pricing-body .row { gap: 6px }
 }
 
+
+.directory-tools, #bulk {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.directory-tools .dropdown {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.directory-tools .dropdown label, #bulk strong {
+  font-size: 13px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.directory-tools .dropdown button, #bulk button, #export-csv, .categories button {
+  font-size: 13px;
+  padding-inline: 10px;
+  white-space: nowrap;
+}
+.directory-tools .dropdown > button { min-width: 72px }
+.directory-tools .dropdown:first-of-type > button { min-width: 162px }
+.library-toolbar.directory-tools { flex-wrap: wrap; justify-content: flex-start }
+.library-toolbar.directory-tools .search-box { flex: 1 1 180px }
+.categories { min-height: 40px; flex-wrap: wrap; gap: 2px }
+.categories button { white-space: normal; overflow-wrap: anywhere }
+.categories button:not([aria-pressed=true]) { background: transparent; color: var(--muted) }
+.categories button:hover { background: var(--b) }
+.proposal-list .directory-tools, #bulk { margin-bottom: 16px; min-height: 48px }
+.proposal-list .directory-tools > :last-child, #bulk button:last-child { margin-inline-start: auto }
+.proposal-list:not(:has(#tab-board[aria-selected=true])) .directory-tools :is(.dropdown > button, .button) { background: var(--bg) }
+#bulk { padding: 4px 8px; background: var(--select); border-radius: 10px; gap: 4px; overflow: auto; scrollbar-width: thin }
+#bulk strong { padding-inline: 8px; color: var(--indigo-text) }
+#bulk button { background: transparent }
+#bulk button:hover { background: var(--bg) }
+#bulk [data-bulk=delete] { color: var(--rose) }
+#results [role=checkbox] { background: transparent; padding: 0; vertical-align: middle }
+#results [role=checkbox] > span {
+  display: grid;
+  place-items: center;
+  width: 19px;
+  height: 19px;
+  background: var(--muted);
+  border-radius: 5px;
+}
+#results [aria-checked=false] > span::before { content: ""; width: 16px; height: 16px; background: var(--bg); border-radius: 4px }
+#results [aria-checked=mixed] > span::before { content: ""; width: 11px; height: 2px; background: var(--bg) }
+#results [role=checkbox]:not([aria-checked=true]) .ms { display: none }
+#results [aria-checked=true] > span { background: var(--indigo-text); color: var(--bg) }
+#results [role=checkbox] .ms { font-size: 16px }
+#results tr:has([aria-checked=true]) { background: var(--select) }
+[data-page=proposals] #results :is(th,td):first-child { width: 44px; padding-inline: 2px }
+[data-page=proposals] #results td:nth-child(2) { width: 42% }
+[data-page=proposals] #results td:nth-child(4) { white-space: nowrap }
+[data-all] + span { display: none }
+@media (max-width: 740px) {
+  .categories button { padding-inline: 6px; font-size: 12px }
+  .directory-tools, .library-toolbar.directory-tools {
+    display: grid;
+    grid-template-columns: minmax(0,1fr) auto;
+    gap: 8px;
+  }
+  .directory-tools .dropdown { display: grid; gap: 4px }
+  .directory-tools .dropdown > button, .directory-tools .dropdown:first-of-type > button { min-width: 0 }
+  .directory-tools .dropdown > button span:first-child { overflow: hidden; text-overflow: ellipsis }
+  .library-toolbar.directory-tools #create { grid-area: 1 / 2 }
+  .library-toolbar.directory-tools .search-box { min-width: 0 }
+  .proposal-list .directory-tools #export-csv { grid-column: 1/-1; margin: 0 }
+  .proposal-list .directory-tools, #bulk { height: 120px }
+  #bulk { display: grid; grid-template-columns: repeat(3,auto); gap: 2px; padding: 4px }
+  #bulk button, #bulk strong { font-size: 12px; padding-inline: 3px; white-space: normal }
+}
+@media (max-width: 640px) {
+  [data-page=proposals] #results thead { display: block }
+  [data-page=proposals] #results thead tr { padding: 0; background: transparent }
+  [data-page=proposals] #results thead th:first-child { display: flex; width: auto; padding: 0; align-items: center }
+  [data-page=proposals] #results th:not(:first-child), [data-page=proposals] #results td:nth-child(2)::before { display: none }
+  [data-all] + span { display: inline }
+  [data-page=proposals] #results td:first-child { float: left; padding-block: 0 }
+  [data-page=proposals] #results td:nth-child(2) { display: block; width: auto; margin-left: 46px }
+}

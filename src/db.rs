@@ -14,14 +14,25 @@ impl Database {
         conn.execute_batch(
             "PRAGMA journal_mode = WAL;
              PRAGMA foreign_keys = ON;
-             PRAGMA synchronous = NORMAL;",
+             PRAGMA synchronous = NORMAL;
+             PRAGMA busy_timeout = 5000;
+             PRAGMA cache_size = -64000;
+             PRAGMA temp_store = MEMORY;
+             PRAGMA mmap_size = 268435456;",
         )?;
         let db = Self {
             conn: Mutex::new(conn),
         };
         db.migrate()?;
         db.seed_if_empty()?;
+        db.backfill_materialized_totals()?;
         Ok(db)
+    }
+
+    pub fn checkpoint_wal(&self) {
+        if let Ok(conn) = self.conn.lock() {
+            let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+        }
     }
 
     fn migrate(&self) -> Result<(), rusqlite::Error> {
@@ -79,6 +90,8 @@ impl Database {
                 pricing_json TEXT NOT NULL,
                 views_count INTEGER NOT NULL DEFAULT 0,
                 last_viewed_at TEXT,
+                grand_total REAL NOT NULL DEFAULT 0,
+                deposit_due REAL NOT NULL DEFAULT 0,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             );
@@ -167,6 +180,51 @@ impl Database {
                 created_at TEXT NOT NULL
             );",
         )?;
+
+        let _ = conn.execute("ALTER TABLE proposals ADD COLUMN grand_total REAL NOT NULL DEFAULT 0", []);
+        let _ = conn.execute("ALTER TABLE proposals ADD COLUMN deposit_due REAL NOT NULL DEFAULT 0", []);
+
+        conn.execute_batch(
+            "CREATE INDEX IF NOT EXISTS idx_proposals_status_updated ON proposals(status, updated_at DESC);
+             CREATE INDEX IF NOT EXISTS idx_proposals_updated ON proposals(updated_at DESC);
+             CREATE INDEX IF NOT EXISTS idx_proposals_grand_total ON proposals(grand_total DESC);
+             CREATE INDEX IF NOT EXISTS idx_proposals_client_id ON proposals(client_id);
+             CREATE INDEX IF NOT EXISTS idx_analytics_proposal_created ON analytics_events(proposal_id, created_at DESC);
+             CREATE INDEX IF NOT EXISTS idx_analytics_event_type ON analytics_events(event_type, created_at DESC);
+             CREATE INDEX IF NOT EXISTS idx_comments_proposal ON comments(proposal_id, created_at ASC);
+             CREATE INDEX IF NOT EXISTS idx_signatures_proposal ON signatures(proposal_id, signed_at DESC);
+             CREATE INDEX IF NOT EXISTS idx_catalog_category_name ON catalog_items(category, name);
+             CREATE INDEX IF NOT EXISTS idx_snippets_category_title ON snippets(category, title);
+             CREATE INDEX IF NOT EXISTS idx_templates_category_name ON templates(category, name);
+             CREATE INDEX IF NOT EXISTS idx_clients_company_name ON clients(company, name);",
+        )?;
+        Ok(())
+    }
+
+    fn backfill_materialized_totals(&self) -> Result<(), rusqlite::Error> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, pricing_json, discount_percent, tax_percent, deposit_percent
+             FROM proposals
+             WHERE grand_total = 0 AND pricing_json != '[]'",
+        )?;
+        let updates: Vec<(String, f64, f64)> = stmt
+            .query_map([], |r| {
+                let id: String = r.get(0)?;
+                let pricing_json: String = r.get(1)?;
+                let items: Vec<PricingItem> = serde_json::from_str(&pricing_json).unwrap_or_default();
+                let totals = compute_totals(&items, r.get(2)?, r.get(3)?, r.get(4)?);
+                Ok((id, totals.grand_total, totals.deposit_due))
+            })?
+            .filter_map(|x| x.ok())
+            .collect();
+        drop(stmt);
+        for (id, grand_total, deposit_due) in updates {
+            conn.execute(
+                "UPDATE proposals SET grand_total = ?1, deposit_due = ?2 WHERE id = ?3",
+                params![grand_total, deposit_due, id],
+            )?;
+        }
         Ok(())
     }
 
@@ -742,76 +800,129 @@ impl Database {
         Ok(Some(detail))
     }
 
+    pub fn query_proposals_paginated(
+        &self,
+        status_filter: Option<&str>,
+        query: Option<&str>,
+        sort: Option<&str>,
+        page: usize,
+        per_page: usize,
+    ) -> Result<(Vec<ProposalSummary>, usize), rusqlite::Error> {
+        let conn = self.conn.lock().unwrap();
+        let today = Utc::now().format("%Y-%m-%d").to_string();
+        let st_filter = status_filter
+            .map(|s| s.trim().to_lowercase())
+            .filter(|s| !s.is_empty() && s != "all");
+        let q_like = query
+            .map(|s| s.trim().to_lowercase())
+            .filter(|s| !s.is_empty())
+            .map(|s| format!("%{}%", s));
+
+        let mut clauses: Vec<String> = Vec::new();
+        let mut bind_values: Vec<rusqlite::types::Value> = Vec::new();
+
+        if let Some(ref st) = st_filter {
+            if st == "overdue" {
+                clauses.push(format!(
+                    "status NOT IN ('signed', 'draft') AND valid_until IS NOT NULL AND valid_until != '' AND valid_until < ?{}",
+                    bind_values.len() + 1
+                ));
+                bind_values.push(rusqlite::types::Value::Text(today.clone()));
+            } else {
+                clauses.push(format!("LOWER(status) = ?{}", bind_values.len() + 1));
+                bind_values.push(rusqlite::types::Value::Text(st.clone()));
+            }
+        }
+
+        if let Some(ref ql) = q_like {
+            let idx = bind_values.len() + 1;
+            clauses.push(format!(
+                "(LOWER(title) LIKE ?{0} OR LOWER(client_name) LIKE ?{0} OR LOWER(client_company) LIKE ?{0} OR LOWER(client_email) LIKE ?{0} OR LOWER(slug) LIKE ?{0})",
+                idx
+            ));
+            bind_values.push(rusqlite::types::Value::Text(ql.clone()));
+        }
+
+        let where_sql = if clauses.is_empty() {
+            String::new()
+        } else {
+            format!("WHERE {}", clauses.join(" AND "))
+        };
+
+        let order_sql = match sort.unwrap_or("updated_desc") {
+            "updated_asc" => "ORDER BY updated_at ASC",
+            "value_desc" => "ORDER BY grand_total DESC, updated_at DESC",
+            "value_asc" => "ORDER BY grand_total ASC, updated_at DESC",
+            "title_asc" => "ORDER BY LOWER(title) ASC, updated_at DESC",
+            _ => "ORDER BY updated_at DESC",
+        };
+
+        let count_sql = format!("SELECT COUNT(*) FROM proposals {}", where_sql);
+        let total_i64: i64 = conn.query_row(
+            &count_sql,
+            rusqlite::params_from_iter(bind_values.iter()),
+            |r| r.get(0),
+        )?;
+        let total = total_i64.max(0) as usize;
+
+        let offset = (page.max(1) - 1) * per_page;
+        let limit_idx = bind_values.len() + 1;
+        let offset_idx = bind_values.len() + 2;
+        let mut page_binds = bind_values;
+        page_binds.push(rusqlite::types::Value::Integer(per_page as i64));
+        page_binds.push(rusqlite::types::Value::Integer(offset as i64));
+
+        let data_sql = format!(
+            "SELECT id, slug, title, client_id, client_name, client_email, client_company,
+                    status, currency, accent_theme, valid_until, views_count, last_viewed_at,
+                    grand_total, deposit_due, created_at, updated_at
+             FROM proposals {} {} LIMIT ?{} OFFSET ?{}",
+            where_sql, order_sql, limit_idx, offset_idx
+        );
+        let mut stmt = conn.prepare(&data_sql)?;
+        let items = stmt
+            .query_map(rusqlite::params_from_iter(page_binds.iter()), |r| {
+                let status: String = r.get(7)?;
+                let valid_until: Option<String> = r.get(10)?;
+                let overdue = status != "signed"
+                    && status != "draft"
+                    && valid_until
+                        .as_deref()
+                        .map(|d| !d.is_empty() && d < today.as_str())
+                        .unwrap_or(false);
+                Ok(ProposalSummary {
+                    id: r.get(0)?,
+                    slug: r.get(1)?,
+                    title: r.get(2)?,
+                    client_id: r.get(3)?,
+                    client_name: r.get(4)?,
+                    client_email: r.get(5)?,
+                    client_company: r.get(6)?,
+                    status,
+                    currency: r.get(8)?,
+                    accent_theme: r.get(9)?,
+                    valid_until,
+                    views_count: r.get(11)?,
+                    last_viewed_at: r.get(12)?,
+                    grand_total: r.get(13)?,
+                    deposit_due: r.get(14)?,
+                    overdue,
+                    created_at: r.get(15)?,
+                    updated_at: r.get(16)?,
+                })
+            })?
+            .filter_map(|x| x.ok())
+            .collect();
+
+        Ok((items, total))
+    }
+
     pub fn list_proposal_summaries(
         &self,
         status_filter: Option<&str>,
         query: Option<&str>,
     ) -> Result<Vec<ProposalSummary>, rusqlite::Error> {
-        let conn = self.conn.lock().unwrap();
-        let mut stmt = conn.prepare(
-            "SELECT id, slug, title, client_id, client_name, client_email, client_company,
-                    status, currency, accent_theme, valid_until, views_count, last_viewed_at,
-                    pricing_json, discount_percent, tax_percent, deposit_percent, created_at, updated_at
-             FROM proposals ORDER BY updated_at DESC",
-        )?;
-        let today = Utc::now().format("%Y-%m-%d").to_string();
-        let q_lower = query.map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty());
-        let st_filter = status_filter.map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty() && s != "all");
-
-        let rows = stmt.query_map([], |r| {
-            let pricing_json: String = r.get(13)?;
-            let items: Vec<PricingItem> = serde_json::from_str(&pricing_json).unwrap_or_default();
-            let totals = compute_totals(&items, r.get(14)?, r.get(15)?, r.get(16)?);
-            let status: String = r.get(7)?;
-            let valid_until: Option<String> = r.get(10)?;
-            let overdue = status != "signed"
-                && status != "draft"
-                && valid_until.as_deref().map(|d| !d.is_empty() && d < today.as_str()).unwrap_or(false);
-            Ok(ProposalSummary {
-                id: r.get(0)?,
-                slug: r.get(1)?,
-                title: r.get(2)?,
-                client_id: r.get(3)?,
-                client_name: r.get(4)?,
-                client_email: r.get(5)?,
-                client_company: r.get(6)?,
-                status,
-                currency: r.get(8)?,
-                accent_theme: r.get(9)?,
-                valid_until,
-                views_count: r.get(11)?,
-                last_viewed_at: r.get(12)?,
-                grand_total: totals.grand_total,
-                deposit_due: totals.deposit_due,
-                overdue,
-                created_at: r.get(17)?,
-                updated_at: r.get(18)?,
-            })
-        })?;
-
-        let mut out = Vec::new();
-        for item in rows.filter_map(|x| x.ok()) {
-            if let Some(ref st) = st_filter {
-                if st == "overdue" {
-                    if !item.overdue {
-                        continue;
-                    }
-                } else if item.status.to_lowercase() != *st {
-                    continue;
-                }
-            }
-            if let Some(ref q) = q_lower {
-                let hay = format!(
-                    "{} {} {} {} {}",
-                    item.title, item.client_name, item.client_company, item.client_email, item.slug
-                )
-                .to_lowercase();
-                if !hay.contains(q) {
-                    continue;
-                }
-            }
-            out.push(item);
-        }
-        Ok(out)
+        let (items, _) = self.query_proposals_paginated(status_filter, query, Some("updated_desc"), 1, 10000)?;
+        Ok(items)
     }
 }

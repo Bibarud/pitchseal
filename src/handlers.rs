@@ -2,7 +2,8 @@ use crate::db::Database;
 use crate::models::*;
 use axum::{
     extract::{Path, Query, State},
-    http::{HeaderMap, StatusCode},
+    http::{header, HeaderMap, StatusCode},
+    response::IntoResponse,
     Json,
 };
 use chrono::Utc;
@@ -11,8 +12,45 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
+use std::time::Instant;
 use uuid::Uuid;
+
+static BOOT_TIME: OnceLock<Instant> = OnceLock::new();
+
+pub fn init_boot_time() {
+    let _ = BOOT_TIME.get_or_init(Instant::now);
+}
+
+pub fn csv_escape(value: &str) -> String {
+    let needs_quote = value.contains(',') || value.contains('"') || value.contains('\n') || value.contains('\r');
+    let safe = if value.starts_with('=') || value.starts_with('+') || value.starts_with('-') || value.starts_with('@') {
+        format!("'{}", value)
+    } else {
+        value.to_string()
+    };
+    if needs_quote || safe != value {
+        format!("\"{}\"", safe.replace('"', "\"\""))
+    } else {
+        safe
+    }
+}
+
+pub async fn health_check(State(db): State<Arc<Database>>) -> Result<Json<Value>, ApiErr> {
+    let proposals_count: i64 = {
+        let conn = db.conn.lock().unwrap();
+        conn.query_row("SELECT COUNT(*) FROM proposals", [], |r| r.get(0))
+            .map_err(|e| err_json(StatusCode::SERVICE_UNAVAILABLE, e.to_string()))?
+    };
+    let uptime_seconds = BOOT_TIME.get().map(|t| t.elapsed().as_secs()).unwrap_or(0);
+    Ok(Json(json!({
+        "ok": true,
+        "engine": "rust-axum",
+        "version": env!("CARGO_PKG_VERSION"),
+        "uptime_seconds": uptime_seconds,
+        "proposals_count": proposals_count
+    })))
+}
 
 type ApiErr = (StatusCode, Json<Value>);
 
@@ -71,6 +109,7 @@ fn fire_webhook(db: Arc<Database>, event: String, payload: Value) {
 pub struct ProposalListQuery {
     pub status: Option<String>,
     pub q: Option<String>,
+    pub sort: Option<String>,
     pub page: Option<usize>,
     pub per_page: Option<usize>,
 }
@@ -255,23 +294,113 @@ pub async fn list_proposals(
     State(db): State<Arc<Database>>,
     Query(q): Query<ProposalListQuery>,
 ) -> Result<Json<Value>, ApiErr> {
-    let all = db
-        .list_proposal_summaries(q.status.as_deref(), q.q.as_deref())
-        .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    let total = all.len();
     let per_page = q.per_page.unwrap_or(10).clamp(1, 100);
     let page = q.page.unwrap_or(1).max(1);
+    let sort = q.sort.as_deref().unwrap_or("updated_desc");
+    let (items, total) = db
+        .query_proposals_paginated(q.status.as_deref(), q.q.as_deref(), Some(sort), page, per_page)
+        .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     let total_pages = (total + per_page - 1) / per_page;
-    let start = (page - 1) * per_page;
-    let items: Vec<ProposalSummary> = all.into_iter().skip(start).take(per_page).collect();
 
     Ok(Json(json!({
         "items": items,
         "total": total,
         "page": page,
         "per_page": per_page,
-        "total_pages": total_pages.max(1)
+        "total_pages": total_pages.max(1),
+        "sort": sort
     })))
+}
+
+pub async fn bulk_proposals(
+    State(db): State<Arc<Database>>,
+    Json(req): Json<BulkProposalActionRequest>,
+) -> Result<Json<Value>, ApiErr> {
+    if req.ids.is_empty() || req.ids.len() > 200 {
+        return Err(err_json(StatusCode::BAD_REQUEST, "Provide between 1 and 200 proposal IDs"));
+    }
+    let action = req.action.trim().to_lowercase();
+    let now = Utc::now().to_rfc3339();
+    let mut conn = db.conn.lock().unwrap();
+    let tx = conn
+        .transaction()
+        .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let mut affected = 0usize;
+
+    match action.as_str() {
+        "delete" => {
+            for id in &req.ids {
+                affected += tx
+                    .execute("DELETE FROM proposals WHERE id = ?1", params![id])
+                    .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+            }
+        }
+        "status" => {
+            let status = req
+                .status
+                .as_deref()
+                .map(|s| s.trim().to_lowercase())
+                .unwrap_or_default();
+            let valid = ["draft", "sent", "viewed", "signed", "expired"];
+            if !valid.contains(&status.as_str()) {
+                return Err(err_json(StatusCode::BAD_REQUEST, "Invalid bulk status"));
+            }
+            for id in &req.ids {
+                affected += tx
+                    .execute(
+                        "UPDATE proposals SET status = ?1, updated_at = ?2 WHERE id = ?3",
+                        params![status, now, id],
+                    )
+                    .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+            }
+        }
+        _ => return Err(err_json(StatusCode::BAD_REQUEST, "Unsupported bulk action")),
+    }
+
+    tx.commit()
+        .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(json!({ "ok": true, "action": action, "affected": affected })))
+}
+
+pub async fn export_proposals_csv(
+    State(db): State<Arc<Database>>,
+    Query(q): Query<ProposalListQuery>,
+) -> Result<impl IntoResponse, ApiErr> {
+    let sort = q.sort.as_deref().unwrap_or("updated_desc");
+    let (items, _) = db
+        .query_proposals_paginated(q.status.as_deref(), q.q.as_deref(), Some(sort), 1, 5000)
+        .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    let mut csv = String::from("ID,Title,Client,Company,Email,Status,Currency,Total,Deposit,Views,ValidUntil,UpdatedAt,Slug\n");
+    for p in items {
+        let row = [
+            csv_escape(&p.id),
+            csv_escape(&p.title),
+            csv_escape(&p.client_name),
+            csv_escape(&p.client_company),
+            csv_escape(&p.client_email),
+            csv_escape(&p.status),
+            csv_escape(&p.currency),
+            format!("{:.2}", p.grand_total),
+            format!("{:.2}", p.deposit_due),
+            p.views_count.to_string(),
+            csv_escape(p.valid_until.as_deref().unwrap_or("")),
+            csv_escape(&p.updated_at),
+            csv_escape(&p.slug),
+        ]
+        .join(",");
+        csv.push_str(&row);
+        csv.push('\n');
+    }
+
+    Ok((
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, "text/csv; charset=utf-8"),
+            (header::CONTENT_DISPOSITION, "attachment; filename=\"pitchseal-proposals.csv\""),
+        ],
+        csv,
+    ))
 }
 
 pub async fn create_proposal(
@@ -323,6 +452,11 @@ pub async fn create_proposal(
         }]
     });
 
+    let discount_percent = req.discount_percent.unwrap_or(0.0);
+    let tax_percent = req.tax_percent.unwrap_or(0.0);
+    let deposit_percent = req.deposit_percent.unwrap_or(30.0);
+    let totals = compute_totals(&pricing_items, discount_percent, tax_percent, deposit_percent);
+
     {
         let conn = db.conn.lock().unwrap();
         conn.execute(
@@ -331,13 +465,13 @@ pub async fn create_proposal(
                 status, currency, accent_theme, cover_subtitle, valid_until, passcode,
                 require_viewer_identity, pricing_mode, discount_percent, tax_percent, deposit_percent,
                 onboarding_enabled, booking_url, terms_markdown, sections_json, pricing_json,
-                views_count, last_viewed_at, created_at, updated_at
+                views_count, last_viewed_at, grand_total, deposit_due, created_at, updated_at
             ) VALUES (
                 ?1, ?2, ?3, ?4, ?5, ?6, ?7,
                 ?8, ?9, ?10, ?11, ?12, ?13,
                 ?14, ?15, ?16, ?17, ?18,
                 ?19, ?20, ?21, ?22, ?23,
-                0, NULL, ?24, ?24
+                0, NULL, ?24, ?25, ?26, ?26
             )",
             params![
                 id,
@@ -355,14 +489,16 @@ pub async fn create_proposal(
                 req.passcode.filter(|s| !s.trim().is_empty()),
                 if req.require_viewer_identity.unwrap_or(false) { 1 } else { 0 },
                 req.pricing_mode.unwrap_or_else(|| "table".into()),
-                req.discount_percent.unwrap_or(0.0),
-                req.tax_percent.unwrap_or(0.0),
-                req.deposit_percent.unwrap_or(30.0),
+                discount_percent,
+                tax_percent,
+                deposit_percent,
                 if req.onboarding_enabled.unwrap_or(true) { 1 } else { 0 },
                 req.booking_url.unwrap_or_else(|| settings.as_ref().map(|s| s.booking_url.clone()).unwrap_or_default()),
                 req.terms_markdown.unwrap_or_else(|| "1. Scope & Ownership: Full commercial rights transfer upon final payment.\n2. Deposit: Kickoff deposit initiates delivery immediately.\n3. Electronic Acceptance: Signing below forms a legally binding agreement.".into()),
                 serde_json::to_string(&sections).unwrap(),
                 serde_json::to_string(&pricing_items).unwrap(),
+                totals.grand_total,
+                totals.deposit_due,
                 now
             ],
         )
@@ -412,6 +548,11 @@ pub async fn update_proposal(
         None => existing.valid_until,
     };
 
+    let discount_percent = req.discount_percent.unwrap_or(existing.discount_percent);
+    let tax_percent = req.tax_percent.unwrap_or(existing.tax_percent);
+    let deposit_percent = req.deposit_percent.unwrap_or(existing.deposit_percent);
+    let totals = compute_totals(&pricing_items, discount_percent, tax_percent, deposit_percent);
+
     {
         let conn = db.conn.lock().unwrap();
         conn.execute(
@@ -421,8 +562,8 @@ pub async fn update_proposal(
                 passcode = ?11, require_viewer_identity = ?12, pricing_mode = ?13,
                 discount_percent = ?14, tax_percent = ?15, deposit_percent = ?16,
                 onboarding_enabled = ?17, booking_url = ?18, terms_markdown = ?19,
-                sections_json = ?20, pricing_json = ?21, updated_at = ?22
-             WHERE id = ?23",
+                sections_json = ?20, pricing_json = ?21, grand_total = ?22, deposit_due = ?23, updated_at = ?24
+             WHERE id = ?25",
             params![
                 req.title.trim(),
                 req.client_id.or(existing.client_id),
@@ -437,14 +578,16 @@ pub async fn update_proposal(
                 passcode,
                 if req.require_viewer_identity.unwrap_or(existing.require_viewer_identity) { 1 } else { 0 },
                 req.pricing_mode.unwrap_or(existing.pricing_mode),
-                req.discount_percent.unwrap_or(existing.discount_percent),
-                req.tax_percent.unwrap_or(existing.tax_percent),
-                req.deposit_percent.unwrap_or(existing.deposit_percent),
+                discount_percent,
+                tax_percent,
+                deposit_percent,
                 if req.onboarding_enabled.unwrap_or(existing.onboarding_enabled) { 1 } else { 0 },
                 req.booking_url.unwrap_or(existing.booking_url),
                 req.terms_markdown.unwrap_or(existing.terms_markdown),
                 serde_json::to_string(&sections).unwrap(),
                 serde_json::to_string(&pricing_items).unwrap(),
+                totals.grand_total,
+                totals.deposit_due,
                 now,
                 id
             ],
@@ -507,13 +650,13 @@ pub async fn duplicate_proposal(
                 status, currency, accent_theme, cover_subtitle, valid_until, passcode,
                 require_viewer_identity, pricing_mode, discount_percent, tax_percent, deposit_percent,
                 onboarding_enabled, booking_url, terms_markdown, sections_json, pricing_json,
-                views_count, last_viewed_at, created_at, updated_at
+                views_count, last_viewed_at, grand_total, deposit_due, created_at, updated_at
             ) VALUES (
                 ?1, ?2, ?3, ?4, ?5, ?6, ?7,
                 'draft', ?8, ?9, ?10, ?11, ?12,
                 ?13, ?14, ?15, ?16, ?17,
                 ?18, ?19, ?20, ?21, ?22,
-                0, NULL, ?23, ?23
+                0, NULL, ?23, ?24, ?25, ?25
             )",
             params![
                 new_id,
@@ -538,6 +681,8 @@ pub async fn duplicate_proposal(
                 orig.terms_markdown,
                 serde_json::to_string(&orig.sections).unwrap(),
                 serde_json::to_string(&orig.pricing_items).unwrap(),
+                orig.totals.grand_total,
+                orig.totals.deposit_due,
                 now
             ],
         )
@@ -685,13 +830,67 @@ pub async fn add_agency_comment(
     Ok((StatusCode::CREATED, Json(rec)))
 }
 
-pub async fn list_templates(State(db): State<Arc<Database>>) -> Result<Json<Value>, ApiErr> {
+pub async fn list_templates(
+    State(db): State<Arc<Database>>,
+    Query(q): Query<DirectoryListQuery>,
+) -> Result<Json<Value>, ApiErr> {
     let conn = db.conn.lock().unwrap();
+    let per_page = q.per_page.unwrap_or(50).clamp(1, 100);
+    let page = q.page.unwrap_or(1).max(1);
+    let sort = q.sort.as_deref().unwrap_or("newest");
+    let cat_filter = q.category.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let q_like = q.q.as_deref().map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty()).map(|s| format!("%{}%", s));
+
+    let mut clauses: Vec<String> = Vec::new();
+    let mut binds: Vec<rusqlite::types::Value> = Vec::new();
+    if let Some(cat) = cat_filter {
+        clauses.push(format!("category = ?{}", binds.len() + 1));
+        binds.push(rusqlite::types::Value::Text(cat.to_string()));
+    }
+    if let Some(ref ql) = q_like {
+        let idx = binds.len() + 1;
+        clauses.push(format!("(LOWER(name) LIKE ?{0} OR LOWER(category) LIKE ?{0} OR LOWER(description) LIKE ?{0})", idx));
+        binds.push(rusqlite::types::Value::Text(ql.clone()));
+    }
+    let where_sql = if clauses.is_empty() { String::new() } else { format!("WHERE {}", clauses.join(" AND ")) };
+    let order_sql = match sort {
+        "name_asc" => "ORDER BY LOWER(name) ASC",
+        "name_desc" => "ORDER BY LOWER(name) DESC",
+        _ => "ORDER BY created_at DESC",
+    };
+
+    let total: usize = conn
+        .query_row(
+            &format!("SELECT COUNT(*) FROM templates {}", where_sql),
+            rusqlite::params_from_iter(binds.iter()),
+            |r| r.get::<_, i64>(0),
+        )
+        .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .max(0) as usize;
+
+    let categories: Vec<String> = conn
+        .prepare("SELECT DISTINCT category FROM templates WHERE category != '' ORDER BY category ASC")
+        .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .query_map([], |r| r.get(0))
+        .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .filter_map(|x| x.ok())
+        .collect();
+
+    let offset = (page - 1) * per_page;
+    let limit_idx = binds.len() + 1;
+    let offset_idx = binds.len() + 2;
+    binds.push(rusqlite::types::Value::Integer(per_page as i64));
+    binds.push(rusqlite::types::Value::Integer(offset as i64));
+
     let mut stmt = conn
-        .prepare("SELECT id, name, category, description, accent_theme, currency, pricing_mode, sections_json, pricing_json, terms_markdown, created_at FROM templates ORDER BY created_at DESC")
+        .prepare(&format!(
+            "SELECT id, name, category, description, accent_theme, currency, pricing_mode, sections_json, pricing_json, terms_markdown, created_at
+             FROM templates {} {} LIMIT ?{} OFFSET ?{}",
+            where_sql, order_sql, limit_idx, offset_idx
+        ))
         .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     let items: Vec<TemplateRecord> = stmt
-        .query_map([], |r| {
+        .query_map(rusqlite::params_from_iter(binds.iter()), |r| {
             Ok(TemplateRecord {
                 id: r.get(0)?,
                 name: r.get(1)?,
@@ -709,7 +908,16 @@ pub async fn list_templates(State(db): State<Arc<Database>>) -> Result<Json<Valu
         .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
         .filter_map(|x| x.ok())
         .collect();
-    Ok(Json(json!({ "items": items })))
+    let total_pages = ((total + per_page - 1) / per_page).max(1);
+    Ok(Json(json!({
+        "items": items,
+        "total": total,
+        "page": page,
+        "per_page": per_page,
+        "total_pages": total_pages,
+        "categories": categories,
+        "sort": sort
+    })))
 }
 
 pub async fn create_template(
@@ -820,13 +1028,68 @@ pub async fn delete_template(
     Ok(Json(json!({ "deleted": true })))
 }
 
-pub async fn list_catalog(State(db): State<Arc<Database>>) -> Result<Json<Value>, ApiErr> {
+pub async fn list_catalog(
+    State(db): State<Arc<Database>>,
+    Query(q): Query<DirectoryListQuery>,
+) -> Result<Json<Value>, ApiErr> {
     let conn = db.conn.lock().unwrap();
+    let per_page = q.per_page.unwrap_or(50).clamp(1, 100);
+    let page = q.page.unwrap_or(1).max(1);
+    let sort = q.sort.as_deref().unwrap_or("newest");
+    let cat_filter = q.category.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let q_like = q.q.as_deref().map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty()).map(|s| format!("%{}%", s));
+
+    let mut clauses: Vec<String> = Vec::new();
+    let mut binds: Vec<rusqlite::types::Value> = Vec::new();
+    if let Some(cat) = cat_filter {
+        clauses.push(format!("category = ?{}", binds.len() + 1));
+        binds.push(rusqlite::types::Value::Text(cat.to_string()));
+    }
+    if let Some(ref ql) = q_like {
+        let idx = binds.len() + 1;
+        clauses.push(format!("(LOWER(name) LIKE ?{0} OR LOWER(sku) LIKE ?{0} OR LOWER(category) LIKE ?{0} OR LOWER(description) LIKE ?{0})", idx));
+        binds.push(rusqlite::types::Value::Text(ql.clone()));
+    }
+    let where_sql = if clauses.is_empty() { String::new() } else { format!("WHERE {}", clauses.join(" AND ")) };
+    let order_sql = match sort {
+        "name_asc" => "ORDER BY LOWER(name) ASC",
+        "price_desc" => "ORDER BY unit_price DESC, LOWER(name) ASC",
+        "price_asc" => "ORDER BY unit_price ASC, LOWER(name) ASC",
+        _ => "ORDER BY created_at DESC",
+    };
+
+    let total: usize = conn
+        .query_row(
+            &format!("SELECT COUNT(*) FROM catalog_items {}", where_sql),
+            rusqlite::params_from_iter(binds.iter()),
+            |r| r.get::<_, i64>(0),
+        )
+        .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .max(0) as usize;
+
+    let categories: Vec<String> = conn
+        .prepare("SELECT DISTINCT category FROM catalog_items WHERE category != '' ORDER BY category ASC")
+        .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .query_map([], |r| r.get(0))
+        .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .filter_map(|x| x.ok())
+        .collect();
+
+    let offset = (page - 1) * per_page;
+    let limit_idx = binds.len() + 1;
+    let offset_idx = binds.len() + 2;
+    binds.push(rusqlite::types::Value::Integer(per_page as i64));
+    binds.push(rusqlite::types::Value::Integer(offset as i64));
+
     let mut stmt = conn
-        .prepare("SELECT id, sku, name, category, description, unit_price, billing_cycle, default_tax, created_at FROM catalog_items ORDER BY created_at DESC")
+        .prepare(&format!(
+            "SELECT id, sku, name, category, description, unit_price, billing_cycle, default_tax, created_at
+             FROM catalog_items {} {} LIMIT ?{} OFFSET ?{}",
+            where_sql, order_sql, limit_idx, offset_idx
+        ))
         .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     let items: Vec<CatalogItem> = stmt
-        .query_map([], |r| {
+        .query_map(rusqlite::params_from_iter(binds.iter()), |r| {
             Ok(CatalogItem {
                 id: r.get(0)?,
                 sku: r.get(1)?,
@@ -842,7 +1105,16 @@ pub async fn list_catalog(State(db): State<Arc<Database>>) -> Result<Json<Value>
         .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
         .filter_map(|x| x.ok())
         .collect();
-    Ok(Json(json!({ "items": items })))
+    let total_pages = ((total + per_page - 1) / per_page).max(1);
+    Ok(Json(json!({
+        "items": items,
+        "total": total,
+        "page": page,
+        "per_page": per_page,
+        "total_pages": total_pages,
+        "categories": categories,
+        "sort": sort
+    })))
 }
 
 pub async fn create_catalog_item(
@@ -894,13 +1166,67 @@ pub async fn delete_catalog_item(
     Ok(Json(json!({ "deleted": true })))
 }
 
-pub async fn list_snippets(State(db): State<Arc<Database>>) -> Result<Json<Value>, ApiErr> {
+pub async fn list_snippets(
+    State(db): State<Arc<Database>>,
+    Query(q): Query<DirectoryListQuery>,
+) -> Result<Json<Value>, ApiErr> {
     let conn = db.conn.lock().unwrap();
+    let per_page = q.per_page.unwrap_or(50).clamp(1, 100);
+    let page = q.page.unwrap_or(1).max(1);
+    let sort = q.sort.as_deref().unwrap_or("newest");
+    let cat_filter = q.category.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let q_like = q.q.as_deref().map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty()).map(|s| format!("%{}%", s));
+
+    let mut clauses: Vec<String> = Vec::new();
+    let mut binds: Vec<rusqlite::types::Value> = Vec::new();
+    if let Some(cat) = cat_filter {
+        clauses.push(format!("category = ?{}", binds.len() + 1));
+        binds.push(rusqlite::types::Value::Text(cat.to_string()));
+    }
+    if let Some(ref ql) = q_like {
+        let idx = binds.len() + 1;
+        clauses.push(format!("(LOWER(title) LIKE ?{0} OR LOWER(category) LIKE ?{0} OR LOWER(body) LIKE ?{0})", idx));
+        binds.push(rusqlite::types::Value::Text(ql.clone()));
+    }
+    let where_sql = if clauses.is_empty() { String::new() } else { format!("WHERE {}", clauses.join(" AND ")) };
+    let order_sql = match sort {
+        "title_asc" => "ORDER BY LOWER(title) ASC",
+        "title_desc" => "ORDER BY LOWER(title) DESC",
+        _ => "ORDER BY created_at DESC",
+    };
+
+    let total: usize = conn
+        .query_row(
+            &format!("SELECT COUNT(*) FROM snippets {}", where_sql),
+            rusqlite::params_from_iter(binds.iter()),
+            |r| r.get::<_, i64>(0),
+        )
+        .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .max(0) as usize;
+
+    let categories: Vec<String> = conn
+        .prepare("SELECT DISTINCT category FROM snippets WHERE category != '' ORDER BY category ASC")
+        .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .query_map([], |r| r.get(0))
+        .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .filter_map(|x| x.ok())
+        .collect();
+
+    let offset = (page - 1) * per_page;
+    let limit_idx = binds.len() + 1;
+    let offset_idx = binds.len() + 2;
+    binds.push(rusqlite::types::Value::Integer(per_page as i64));
+    binds.push(rusqlite::types::Value::Integer(offset as i64));
+
     let mut stmt = conn
-        .prepare("SELECT id, title, category, body, locked_default, created_at FROM snippets ORDER BY created_at DESC")
+        .prepare(&format!(
+            "SELECT id, title, category, body, locked_default, created_at
+             FROM snippets {} {} LIMIT ?{} OFFSET ?{}",
+            where_sql, order_sql, limit_idx, offset_idx
+        ))
         .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     let items: Vec<SnippetRecord> = stmt
-        .query_map([], |r| {
+        .query_map(rusqlite::params_from_iter(binds.iter()), |r| {
             Ok(SnippetRecord {
                 id: r.get(0)?,
                 title: r.get(1)?,
@@ -913,7 +1239,16 @@ pub async fn list_snippets(State(db): State<Arc<Database>>) -> Result<Json<Value
         .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
         .filter_map(|x| x.ok())
         .collect();
-    Ok(Json(json!({ "items": items })))
+    let total_pages = ((total + per_page - 1) / per_page).max(1);
+    Ok(Json(json!({
+        "items": items,
+        "total": total,
+        "page": page,
+        "per_page": per_page,
+        "total_pages": total_pages,
+        "categories": categories,
+        "sort": sort
+    })))
 }
 
 pub async fn create_snippet(
@@ -961,60 +1296,88 @@ pub async fn delete_snippet(
     Ok(Json(json!({ "deleted": true })))
 }
 
-#[derive(Debug, Deserialize)]
-pub struct ClientListQuery {
-    pub q: Option<String>,
-}
-
 pub async fn list_clients(
     State(db): State<Arc<Database>>,
-    Query(q): Query<ClientListQuery>,
+    Query(q): Query<DirectoryListQuery>,
 ) -> Result<Json<Value>, ApiErr> {
-    let proposals = db
-        .list_proposal_summaries(None, None)
-        .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     let conn = db.conn.lock().unwrap();
-    let mut stmt = conn
-        .prepare("SELECT id, name, company, email, phone, notes, created_at FROM clients ORDER BY created_at DESC")
-        .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    let q_lower = q.q.map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty());
+    let per_page = q.per_page.unwrap_or(50).clamp(1, 100);
+    let page = q.page.unwrap_or(1).max(1);
+    let sort = q.sort.as_deref().unwrap_or("newest");
+    let q_like = q.q.as_deref().map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty()).map(|s| format!("%{}%", s));
 
+    let mut clauses: Vec<String> = Vec::new();
+    let mut binds: Vec<rusqlite::types::Value> = Vec::new();
+    if let Some(ref ql) = q_like {
+        let idx = binds.len() + 1;
+        clauses.push(format!("(LOWER(c.name) LIKE ?{0} OR LOWER(c.company) LIKE ?{0} OR LOWER(c.email) LIKE ?{0} OR LOWER(c.notes) LIKE ?{0})", idx));
+        binds.push(rusqlite::types::Value::Text(ql.clone()));
+    }
+    let where_sql = if clauses.is_empty() { String::new() } else { format!("WHERE {}", clauses.join(" AND ")) };
+    let order_sql = match sort {
+        "name_asc" => "ORDER BY LOWER(c.name) ASC",
+        "value_desc" => "ORDER BY signed_value DESC, proposal_count DESC",
+        "proposals_desc" => "ORDER BY proposal_count DESC, LOWER(c.name) ASC",
+        _ => "ORDER BY c.created_at DESC",
+    };
+
+    let total: usize = conn
+        .query_row(
+            &format!("SELECT COUNT(*) FROM clients c {}", where_sql),
+            rusqlite::params_from_iter(binds.iter()),
+            |r| r.get::<_, i64>(0),
+        )
+        .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .max(0) as usize;
+
+    let offset = (page - 1) * per_page;
+    let limit_idx = binds.len() + 1;
+    let offset_idx = binds.len() + 2;
+    binds.push(rusqlite::types::Value::Integer(per_page as i64));
+    binds.push(rusqlite::types::Value::Integer(offset as i64));
+
+    let sql = format!(
+        "SELECT c.id, c.name, c.company, c.email, c.phone, c.notes, c.created_at,
+                COUNT(p.id) AS proposal_count,
+                COALESCE(SUM(CASE WHEN p.status = 'signed' THEN p.grand_total ELSE 0 END), 0) AS signed_value
+         FROM clients c
+         LEFT JOIN proposals p ON p.client_id = c.id OR (c.email != '' AND LOWER(p.client_email) = LOWER(c.email))
+         {}
+         GROUP BY c.id
+         {}
+         LIMIT ?{} OFFSET ?{}",
+        where_sql, order_sql, limit_idx, offset_idx
+    );
+    let mut stmt = conn
+        .prepare(&sql)
+        .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     let items: Vec<ClientRecord> = stmt
-        .query_map([], |r| {
-            let cid: String = r.get(0)?;
-            let email: String = r.get(3)?;
-            let matching: Vec<&ProposalSummary> = proposals
-                .iter()
-                .filter(|p| p.client_id.as_deref() == Some(cid.as_str()) || (!email.is_empty() && p.client_email.eq_ignore_ascii_case(&email)))
-                .collect();
-            let signed_val: f64 = matching
-                .iter()
-                .filter(|p| p.status == "signed")
-                .map(|p| p.grand_total)
-                .sum();
+        .query_map(rusqlite::params_from_iter(binds.iter()), |r| {
             Ok(ClientRecord {
-                id: cid,
+                id: r.get(0)?,
                 name: r.get(1)?,
                 company: r.get(2)?,
-                email,
+                email: r.get(3)?,
                 phone: r.get(4)?,
                 notes: r.get(5)?,
-                proposal_count: matching.len() as i64,
-                signed_value: round2(signed_val),
                 created_at: r.get(6)?,
+                proposal_count: r.get(7)?,
+                signed_value: round2(r.get(8)?),
             })
         })
         .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
         .filter_map(|x| x.ok())
-        .filter(|c| {
-            if let Some(ref q) = q_lower {
-                format!("{} {} {}", c.name, c.company, c.email).to_lowercase().contains(q)
-            } else {
-                true
-            }
-        })
         .collect();
-    Ok(Json(json!({ "items": items })))
+    let total_pages = ((total + per_page - 1) / per_page).max(1);
+    Ok(Json(json!({
+        "items": items,
+        "total": total,
+        "page": page,
+        "per_page": per_page,
+        "total_pages": total_pages,
+        "categories": [],
+        "sort": sort
+    })))
 }
 
 pub async fn create_client(
@@ -1352,8 +1715,14 @@ pub async fn update_public_pricing(
     {
         let conn = db.conn.lock().unwrap();
         conn.execute(
-            "UPDATE proposals SET pricing_json = ?1, updated_at = ?2 WHERE id = ?3",
-            params![serde_json::to_string(&prop.pricing_items).unwrap(), now, prop.id],
+            "UPDATE proposals SET pricing_json = ?1, grand_total = ?2, deposit_due = ?3, updated_at = ?4 WHERE id = ?5",
+            params![
+                serde_json::to_string(&prop.pricing_items).unwrap(),
+                totals.grand_total,
+                totals.deposit_due,
+                now,
+                prop.id
+            ],
         )
         .map_err(|e| err_json(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 

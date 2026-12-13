@@ -250,6 +250,22 @@ pub struct StatusPatchRequest {
 }
 
 #[derive(Debug, Deserialize)]
+pub struct BulkProposalActionRequest {
+    pub ids: Vec<String>,
+    pub action: String,
+    pub status: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DirectoryListQuery {
+    pub q: Option<String>,
+    pub category: Option<String>,
+    pub sort: Option<String>,
+    pub page: Option<usize>,
+    pub per_page: Option<usize>,
+}
+
+#[derive(Debug, Deserialize)]
 pub struct UnlockRequest {
     pub passcode: Option<String>,
     pub viewer_name: Option<String>,
