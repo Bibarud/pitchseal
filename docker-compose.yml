@@ -1,0 +1,15 @@
+services:
+  pitchseal:
+    build: .
+    ports:
+      - "8080:8080"
+    volumes:
+      - pitchseal_data:/data
+    environment:
+      - PORT=8080
+      - PITCHSEAL_DB=/data/pitchseal.db
+      - PITCHSEAL_WEB=/app/web
+    restart: unless-stopped
+
+volumes:
+  pitchseal_data:

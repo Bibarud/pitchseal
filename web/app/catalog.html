@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width,initial-scale=1,viewport-fit=cover"
+    />
+    <meta
+      name="description"
+      content="Service catalog in PitchSeal, the open-source agency proposal workspace."
+    />
+    <title>Service catalog | PitchSeal</title>
+    <link rel="icon" type="image/png" href="/assets/favicon.png">
+    <link
+      rel="preload"
+      as="font"
+      type="font/woff2"
+      crossorigin
+      href="/assets/fonts/inter-latin-wght-normal.woff2"
+    />
+    <link
+      rel="preload"
+      as="font"
+      type="font/woff2"
+      crossorigin
+      href="/assets/fonts/plus-jakarta-sans-latin-wght-normal.woff2"
+    />
+    <link
+      rel="preload"
+      as="font"
+      type="font/woff2"
+      crossorigin
+      href="/assets/fonts/material-symbols-rounded.woff2"
+    />
+    <link
+      rel="preload"
+      as="font"
+      type="font/woff2"
+      crossorigin
+      href="/assets/fonts/jetbrains-mono-400-latin.woff2"
+    />
+    <script src="/assets/theme.js"></script>
+    <link rel="stylesheet" href="/assets/pitchseal.css" />
+    <script defer src="/assets/shell.js"></script>
+    <script defer src="/assets/library.js"></script>
+  </head>
+  <body data-page="catalog">
+    <a class="skip-link" href="#main-content">Skip to main content</a>
+    <div id="ps-live" class="sr-only" aria-live="polite" aria-atomic="true"></div>
+    <aside aria-label="Workspace sidebar" id="side">
+      <a class="brand" href="/"><img class="brand-mark" src="/assets/pitchseal-mark.png" alt="" width="30" height="30" decoding="async">PitchSeal</a>
+      <nav aria-label="Workspace navigation">
+        <section>
+          <strong>Workspace</strong
+          ><a href="/app/dashboard"
+            ><span class="ms" aria-hidden="true">dashboard</span>Dashboard</a
+          ><a href="/app/proposals"
+            ><span class="ms" aria-hidden="true">description</span>Proposals</a
+          >
+        </section>
+        <section>
+          <strong>Library</strong
+          ><a href="/app/templates"
+            ><span class="ms" aria-hidden="true">grid_view</span>Templates</a
+          ><a href="/app/catalog" aria-current="page"
+            ><span class="ms" aria-hidden="true">inventory_2</span>Service
+            catalog</a
+          ><a href="/app/snippets"
+            ><span class="ms" aria-hidden="true">article</span>Content
+            snippets</a
+          ><a href="/app/clients"
+            ><span class="ms" aria-hidden="true">group</span>Clients</a
+          >
+        </section>
+        <section>
+          <strong>Insights &amp; settings</strong
+          ><a href="/app/analytics"
+            ><span class="ms" aria-hidden="true">bar_chart</span>Analytics</a
+          ><a href="/app/settings"
+            ><span class="ms" aria-hidden="true">tune</span>Brand &amp;
+            payments</a
+          ><a href="/app/developers"
+            ><span class="ms" aria-hidden="true">code</span>API &amp; MCP</a
+          >
+        </section>
+      </nav>
+      <a class="backlink" href="/"
+        ><span class="ms" aria-hidden="true">arrow_back</span> Back to
+        showcase</a
+      >
+    </aside>
+    <header id="top">
+      <button
+        type="button"
+        class="icon"
+        aria-label="Open navigation"
+        data-tip="Open navigation"
+        data-menu=""
+      >
+        <img class="brand-mark" src="/assets/pitchseal-mark.png" alt="" width="30" height="30" decoding="async"><span class="ms" aria-hidden="true">menu</span></button><h1>Service catalog</h1>
+      <div class="row"><button class="icon" data-jump aria-label="Quick jump" data-tip="Quick jump"><span class="ms" aria-hidden="true">search</span></button>
+        <button
+          type="button"
+          class="icon"
+          aria-label="Switch color theme"
+          data-tip="Switch color theme"
+          data-theme=""
+        >
+          <span class="ms" aria-hidden="true">dark_mode</span></button
+        ><a class="button primary" href="/app/proposals/new"
+          ><span class="ms" aria-hidden="true">add</span> New proposal</a
+        >
+      </div>
+    </header>
+    <main id="main-content" tabindex="-1" class="workspace">
+      <div id="view" class="stack">
+        <div class="skeleton stack" role="status" aria-label="Loading Service catalog"><div class="sk-toolbar"></div><div class="skeleton-panel"><i></i><i></i><i></i></div></div>
+      </div>
+    </main>
+    <div id="ps-toast" hidden></div>
+  </body>
+</html>

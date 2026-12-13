@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width,initial-scale=1,viewport-fit=cover"
+    />
+    <meta
+      name="description"
+      content="Proposal software for agencies in PitchSeal, the open-source agency proposal workspace."
+    />
+    <title>Proposal software for agencies | PitchSeal</title>
+    <link rel="icon" type="image/png" href="/assets/favicon.png">
+    <link
+      rel="preload"
+      as="font"
+      type="font/woff2"
+      crossorigin
+      href="/assets/fonts/inter-latin-wght-normal.woff2"
+    />
+    <link
+      rel="preload"
+      as="font"
+      type="font/woff2"
+      crossorigin
+      href="/assets/fonts/plus-jakarta-sans-latin-wght-normal.woff2"
+    />
+    <link
+      rel="preload"
+      as="font"
+      type="font/woff2"
+      crossorigin
+      href="/assets/fonts/material-symbols-rounded.woff2"
+    />
+    <link
+      rel="preload"
+      as="font"
+      type="font/woff2"
+      crossorigin
+      href="/assets/fonts/jetbrains-mono-400-latin.woff2"
+    />
+    <script src="/assets/theme.js"></script>
+    <link rel="stylesheet" href="/assets/pitchseal.css" />
+    <script defer src="/assets/shell.js"></script>
+    <script defer src="/assets/home.js"></script>
+  </head>
+  <body data-page="index">
+    <a class="skip-link" href="#main-content">Skip to main content</a>
+    <div id="ps-live" class="sr-only" aria-live="polite" aria-atomic="true"></div>
+    <header class="sitehead">
+      <div id="brand">
+        <a class="brand" href="/"><img class="brand-mark" src="/assets/pitchseal-mark.png" alt="" width="30" height="30" decoding="async">PitchSeal</a>
+      </div>
+      <nav aria-label="Primary navigation">
+        <a href="#features">Features</a><a href="#compare">Compare</a
+        ><a href="/p/nordstream-ott-suite">Live proposal</a
+        ><a href="/app/developers">API &amp; MCP</a>
+      </nav>
+      <div class="row" id="home-tools">
+        <button
+          type="button"
+          class="icon"
+          aria-label="Switch color theme"
+          data-tip="Switch color theme"
+          data-theme=""
+        >
+          <span class="ms" aria-hidden="true">dark_mode</span></button
+        ><a class="button primary" href="/app/dashboard"
+          >Launch portal
+          <span class="ms" aria-hidden="true">arrow_outward</span></a
+        ><button
+          type="button"
+          class="icon mobile"
+          aria-label="Open menu"
+          data-tip="Open menu"
+          data-home-menu=""
+        >
+          <span class="ms" aria-hidden="true">menu</span>
+        </button>
+      </div>
+    </header>
+    <main id="main-content" tabindex="-1" class="landing">
+      <section class="hero">
+        <div>
+          <h1>From proposal<br />to <em>kickoff.</em></h1>
+          <p>
+            Give clients one link to review your scope, choose a package, sign
+            the agreement and book their first call.
+          </p>
+          <div class="actions">
+            <a class="button primary" href="/p/nordstream-ott-suite"
+              >Open live proposal
+              <span class="ms" aria-hidden="true">arrow_forward</span></a
+            ><a class="button" href="/app/dashboard">Explore portal</a>
+          </div>
+        </div>
+        <div class="preview">
+          <div class="preview-inner">
+            <div class="cover">
+              <div class="row between">
+                <strong>Nordstream Studio</strong
+                ><span class="mono">PROPOSAL / 001</span>
+              </div>
+              <h2>Streaming platform design</h2>
+            </div>
+            <div class="preview-controls">
+              <div class="row between">
+                <strong>Choose your scope</strong>
+                <div id="packages">
+                  <fieldset>
+                    <legend hidden="">Package</legend>
+                    <div class="segments">
+                      <label
+                        ><input
+                          type="radio"
+                          name="scope"
+                          value="Studio"
+                          checked=""
+                        /><span>Studio</span></label
+                      ><label
+                        ><input type="radio" name="scope" value="Scale" /><span
+                          >Scale</span
+                        ></label
+                      >
+                    </div>
+                  </fieldset>
+                </div>
+              </div>
+              <label class="check"><input type="checkbox" id="qa-sprint"><span>Dedicated QA sprint +$2,400</span></label>
+              <div class="row between">
+                <div>
+                  <small>Project investment</small>
+                  <div class="mono" id="investment" aria-live="polite">US$14,500.00</div>
+                </div>
+                <button id="demo-sign" aria-expanded="false" aria-controls="sample-signature">Preview signature</button>
+              </div>
+              <div id="sample-signature" hidden>
+                <label
+                  >Type your signature<input
+                    id="sample-name"
+                    placeholder="Your name" /></label
+                ><output class="sig" id="sample-ink"></output>
+              </div>
+            </div>
+          </div>
+          <div class="caption">Interactive design concept with sample pricing</div>
+        </div>
+      </section>
+      <div class="metrics">
+        <div><b>One binary</b><small>Rust + Axum deployment</small></div>
+        <div><b>MIT</b><small>Open-source license</small></div>
+        <div><b>Zero seat fees</b><small>Self-hosted workspace</small></div>
+        <div><b>SHA-256</b><small>Signed proposal verification</small></div>
+      </div>
+      <section class="band" id="features">
+        <h2>Inside the proposal</h2>
+        <div class="feature-list" id="features-list">
+          <article><header><span class="mono">01</span><h3>Interactive pricing</h3></header><p>See how a faster launch changes the price.</p><div class="mini"><small>Project investment</small><output class="demo-price mono" id="launch-price">$8,400.00</output><label class="check"><input type="checkbox" id="launch"><span>Priority 7-day launch +$1,200</span></label></div></article>
+          <article><header><span class="mono">02</span><h3>Verified signatures</h3></header><p>Each signed agreement carries a fingerprint of its contents.</p><div class="mini"><div class="sig">Alex Morgan</div><div class="seal"><strong>Verified SHA-256</strong><code>bd72...9a04</code></div></div></article>
+          <article><header><span class="mono">03</span><h3>Client onboarding</h3></header><p>Follow the handoff from signature to kickoff.</p><div class="mini"><div class="step-switch" aria-label="Kickoff steps" role="group"><button data-step="0" aria-pressed="true">1 Deposit</button><button data-step="1" aria-pressed="false">2 Intake</button><button data-step="2" aria-pressed="false">3 Book call</button></div><p id="step-copy">Review the deposit and choose how to pay.</p></div></article>
+          <article><header><span class="mono">04</span><h3>Chapter analytics</h3></header><p>See where a buyer spends time reading.</p><div class="mini"><div class="read-time"><span>Investment</span><code>4m 12s</code><i style="width:100%"></i></div><div class="read-time"><span>Scope</span><code>2m 40s</code><i style="width:63.5%"></i></div><div class="read-time"><span>Timeline</span><code>1m 55s</code><i style="width:45.6%"></i></div></div></article>
+          <article><header><span class="mono">05</span><h3>Reusable content</h3></header><p>Arrange saved blocks in the order you want to send them.</p><div class="mini"><ol id="blocks"><li draggable="true"><span>Case study</span><button aria-label="Move Case study up" data-shift="-1">&#8593;</button><button aria-label="Move Case study down" data-shift="1">&#8595;</button></li><li draggable="true"><span>Deliverables</span><button aria-label="Move Deliverables up" data-shift="-1">&#8593;</button><button aria-label="Move Deliverables down" data-shift="1">&#8595;</button></li><li draggable="true"><span>MSA terms</span><button aria-label="Move MSA terms up" data-shift="-1">&#8593;</button><button aria-label="Move MSA terms down" data-shift="1">&#8595;</button></li></ol></div></article>
+          <article><header><span class="mono">06</span><h3>Native MCP</h3></header><p>Create a proposal from your connected coding client.</p><div class="mini"><div class="row between"><code>POST /mcp</code><button id="copy-call">Copy</button></div><code>create_proposal</code><code class="ok">200 OK</code></div></article>
+        </div>
+      </section>
+      <section id="compare">
+        <h2>Compare proposal platforms</h2>
+        <div id="matrix">
+          <table>
+            <thead>
+              <tr>
+                <th>Capability</th>
+                <th>PitchSeal</th>
+                <th>PandaDoc</th>
+                <th>Qwilr</th>
+                <th>Better Proposals</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td data-label="Capability">Hosting</td>
+                <td data-label="PitchSeal">Self-hosted</td>
+                <td data-label="PandaDoc">Hosted</td>
+                <td data-label="Qwilr">Hosted</td>
+                <td data-label="Better Proposals">Hosted</td>
+              </tr>
+              <tr>
+                <td data-label="Capability">Pricing experience</td>
+                <td data-label="PitchSeal">Tiers and items</td>
+                <td data-label="PandaDoc">CPQ tables</td>
+                <td data-label="Qwilr">Interactive quotes</td>
+                <td data-label="Better Proposals">Pricing tables</td>
+              </tr>
+              <tr>
+                <td data-label="Capability">Buyer journey</td>
+                <td data-label="PitchSeal">Sign, deposit, intake, book</td>
+                <td data-label="PandaDoc">Agreement workflows</td>
+                <td data-label="Qwilr">Accept and pay</td>
+                <td data-label="Better Proposals">Client onboarding</td>
+              </tr>
+              <tr>
+                <td data-label="Capability">Workspace pricing</td>
+                <td data-label="PitchSeal">No per-seat fee</td>
+                <td data-label="PandaDoc">Per seat</td>
+                <td data-label="Qwilr">Per user</td>
+                <td data-label="Better Proposals">Per user</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+      <section class="band split">
+        <h2>Your workspace, on your infrastructure.</h2>
+        <div>
+          <p>
+            Axum serves your proposals and REST API from one Rust process.
+            SQLite keeps the workspace in a portable database. Connect an MCP
+            client to build proposals and read engagement data.
+          </p>
+          <a class="button" href="/app/developers"
+            >Explore API &amp; MCP
+            <span class="ms" aria-hidden="true">arrow_outward</span></a
+          >
+        </div>
+      </section>
+    </main>
+    <footer class="foot row between">
+      <a class="brand" href="/"><img class="brand-mark" src="/assets/pitchseal-mark.png" alt="" width="26" height="26">PitchSeal</a><a href="/app/dashboard">Open agency portal</a>
+    </footer>
+    <div id="ps-toast" hidden></div>
+  </body>
+</html>
