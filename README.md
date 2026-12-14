@@ -4,9 +4,9 @@ Open-source, self-hosted **Interactive Web Proposals, Dynamic Pricing Tables, SH
 
 A fast, zero-per-seat-fee alternative to **PandaDoc**, **Qwilr**, and **BetterProposals** that compiles into one binary and runs on your own infrastructure.
 
-![PitchSeal Interactive Showcase](docs/pitchseal-preview.gif)
+**[Try the Live Interactive Demo](https://pitchseal.pages.dev/)** | **[Live Client Proposal](https://pitchseal.pages.dev/p/nordstream-ott-suite)** | **[Agency Dashboard & Kanban](https://pitchseal.pages.dev/app/dashboard)** | **[1080p Showcase Video (MP4)](https://github.com/Bibarud/pitchseal/releases/download/v1.0.0/pitchseal-demo.mp4)**
 
-**[Watch the full 1080p showcase video with sound (MP4)](https://github.com/Bibarud/pitchseal/releases/download/v1.0.0/pitchseal-demo.mp4)** or open [`docs/pitchseal-demo.mp4`](docs/pitchseal-demo.mp4).
+![PitchSeal Interactive Showcase](docs/pitchseal-preview.gif)
 
 ## Highlights
 

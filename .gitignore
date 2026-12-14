@@ -5,3 +5,6 @@
 .env
 research/
 *.zip
+
+demo-project/
+demo-site/
