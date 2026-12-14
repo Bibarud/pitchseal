@@ -1,5 +1,7 @@
 # PitchSeal
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-bibarud-pitchseal-f5ad0953/badge.svg)](https://www.tensorblock.co/mcp/servers/github-bibarud-pitchseal-f5ad0953)
+
 Open-source, self-hosted **Interactive Web Proposals, Dynamic Pricing Tables, SHA-256 E-Signatures, Post-Sign Client Onboarding, Chapter View Analytics, and Native MCP Server** built in **Rust (`Axum 0.8`) + bundled SQLite WAL**.
 
 A fast, zero-per-seat-fee alternative to **PandaDoc**, **Qwilr**, and **BetterProposals** that compiles into one binary and runs on your own infrastructure.
